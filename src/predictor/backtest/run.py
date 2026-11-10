@@ -28,6 +28,43 @@ MODELS = {"dixon_coles": DixonColes, "baseline": LeagueAverage}
 BENCH_ORDER = ("pin", "bfe", "avg")
 
 
+def predict_pyramid(
+    sot: bool = False, start: str = "2013-07-01", end: str | None = None, ridge: float = 5.0
+) -> pd.DataFrame:
+    """Walk-forward predictions from the cross-division model, fitted per country.
+
+    With `sot=True` the model is fitted on shots on target and only expected shots on
+    target are returned (columns sot_lam_home / sot_lam_away), for use as features.
+    """
+    from predictor.models.pyramid import COUNTRIES, PyramidDixonColes
+
+    frames = []
+    for lgs in COUNTRIES.values():
+        cdf = matches(where="league IN (" + ",".join(f"'{lg}'" for lg in lgs) + ")")
+        if sot:
+            cdf = cdf.dropna(subset=["home_sot", "away_sot"])
+
+            def make(lgs=lgs):
+                return PyramidDixonColes(
+                    lgs, ridge=ridge, goal_cols=("home_sot", "away_sot"), use_rho=False
+                )
+        else:
+
+            def make(lgs=lgs):
+                return PyramidDixonColes(lgs, ridge=ridge)
+
+        p = walk_forward(cdf, make, start=start, end=end, min_history=500, markets=not sot)
+        if p.empty:
+            continue
+        if sot:
+            frames.append(
+                p.rename(columns={"lam_home": "sot_lam_home", "lam_away": "sot_lam_away"})
+            )
+        else:
+            frames.append(cdf.merge(p, on="match_id"))
+    return pd.concat(frames, ignore_index=True)
+
+
 def predict(
     model: str = "dixon_coles",
     leagues: list[str] | None = None,

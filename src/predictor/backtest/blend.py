@@ -55,8 +55,18 @@ AH_FEATURES = [
 ]
 
 
-def build_frame(preds: pd.DataFrame, book: str = "avg") -> pd.DataFrame:
-    """Add features, pre-closing market probabilities and targets to walk-forward preds."""
+def build_frame(
+    preds: pd.DataFrame, book: str = "avg", sot: pd.DataFrame | None = None
+) -> pd.DataFrame:
+    """Add features, pre-closing market probabilities and targets to walk-forward preds.
+
+    `sot` (optional): expected shots on target per match from the shots-on-target model,
+    columns match_id, sot_lam_home, sot_lam_away.
+    """
+    if sot is not None:
+        preds = preds.merge(sot, on="match_id", how="left")
+        preds["sot_total_model"] = preds["sot_lam_home"] + preds["sot_lam_away"]
+        preds["sot_diff_model"] = preds["sot_lam_home"] - preds["sot_lam_away"]
     feats = []
     for lg in preds["league"].unique():
         feats.append(match_features(matches(where=f"league = '{lg}'")))
@@ -89,6 +99,9 @@ def _design(df: pd.DataFrame, market: str) -> tuple[pd.DataFrame, list[str]]:
         d["mkt_logit"] = logit(df["ah_mkt_pre"])
         d["model_edge"] = logit(df["ah_model_pre"]) - d["mkt_logit"]
         cols = AH_FEATURES
+    extra = {"ou": "sot_total_model", "ah": "sot_diff_model"}[market]
+    if extra in df:
+        cols = [*cols, extra]
     for c in cols:
         if c not in d:
             d[c] = df[c]
@@ -168,9 +181,9 @@ def bets(df: pd.DataFrame, book: str, threshold: float) -> pd.DataFrame:
     return pd.concat(rows, ignore_index=True)
 
 
-def run(preds: pd.DataFrame) -> dict:
+def run(preds: pd.DataFrame, sot: pd.DataFrame | None = None) -> dict:
     """Full blend backtest. `preds` = backtest.run.add_market(predict(...)) from 2013."""
-    df = build_frame(preds)
+    df = build_frame(preds, sot=sot)
     ou = walk_forward_blend(df, "ou")
     ah = walk_forward_blend(df, "ah")
     df["p_blend_ou"], df["p_blend_ah"] = ou, ah

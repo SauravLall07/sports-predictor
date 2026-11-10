@@ -24,6 +24,8 @@ def walk_forward(
     end: str | pd.Timestamp | None = None,
     refit_every: str = "7D",
     min_history: int = 200,
+    target_leagues: list[str] | None = None,
+    markets: bool = True,
 ) -> pd.DataFrame:
     """Predict every match of one league dated in [start, end).
 
@@ -36,6 +38,8 @@ def walk_forward(
     start = pd.Timestamp(start)
     end = pd.Timestamp(end) if end is not None else df["date"].max() + pd.Timedelta(days=1)
     target = df[(df["date"] >= start) & (df["date"] < end)]
+    if target_leagues is not None:  # history may span several leagues (e.g. a pyramid)
+        target = target[target["league"].isin(target_leagues)]
     if target.empty:
         return pd.DataFrame()
 
@@ -50,7 +54,16 @@ def walk_forward(
         if len(history) < min_history:
             continue
         model.fit(history, lo.date())
-        lam_h, lam_a = model.predict(block["home"].tolist(), block["away"].tolist())
+        args = [block["home"].tolist(), block["away"].tolist()]
+        if getattr(model, "needs_league", False):
+            args.append(block["league"].tolist())
+        lam_h, lam_a = model.predict(*args)
+        if not markets:
+            rows += [
+                {"match_id": mid, "lam_home": lh, "lam_away": la}
+                for mid, lh, la in zip(block["match_id"], lam_h, lam_a)
+            ]
+            continue
         for (_, m), lh, la in zip(block.iterrows(), lam_h, lam_a):
             mat = score_matrix(lh, la, model.rho)
             row = {
@@ -67,6 +80,8 @@ def walk_forward(
                     row |= {f"ah_{name}_win": w, f"ah_{name}_push": p, f"ah_{name}_loss": lo_}
             rows.append(row)
     out = pd.DataFrame(rows)
+    if not markets:
+        return out
     for c in (
         "ah_pre_win",
         "ah_pre_push",

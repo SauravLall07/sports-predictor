@@ -80,6 +80,14 @@ What it shows (2019/20 onward):
   apparent edge comes from finding outlier prices, not from predicting football, and
   those chances have shrunk every season.
 
+## Model improvements
+
+[`reports/model-improvements.md`](reports/model-improvements.md): cross-division ratings
+(`PyramidDixonColes`, so promoted teams keep their rating) improve raw Asian handicap
+accuracy from 0.7257 to 0.7127, and a shots-on-target version adds less noisy features.
+Neither moves the market-anchored blend closer to the closing price, and CLV at
+Pinnacle stays about -1.5%.
+
 ## Roadmap
 
 1. ~~Data pipeline~~
