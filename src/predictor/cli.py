@@ -40,6 +40,8 @@ def main(argv: list[str] | None = None) -> None:
     sub.add_parser("build-db", help=f"rebuild the matches table in {DB_PATH.name}")
     sub.add_parser("update", help="download new data and rebuild the database")
     sub.add_parser("summary", help="print coverage per season")
+    bt = sub.add_parser("backtest", help="walk-forward backtest, writes reports/backtest.md")
+    bt.add_argument("--start", default="2019-07-01")
 
     args = parser.parse_args(argv)
     if args.cmd in ("download", "update"):
@@ -53,6 +55,10 @@ def main(argv: list[str] | None = None) -> None:
         print(f"matches table: {build():,} rows")
     if args.cmd in ("summary", "update"):
         _summary()
+    if args.cmd == "backtest":
+        from predictor.backtest.report import run
+
+        print(f"report written to {run(args.start)}")
 
 
 if __name__ == "__main__":

@@ -52,11 +52,21 @@ Notes:
   win/push/loss (quarter lines included), fair odds and expected value, and removes the
   bookmaker margin from prices (power or multiplicative method).
 
+## Backtest
+
+`uv run predictor backtest` runs every league walk-forward from 2019/20 (about 4 minutes,
+cached in `data/backtests/`) and writes [`reports/backtest.md`](reports/backtest.md).
+
+Current result (v1 Dixon-Coles): **no edge yet.** It beats the league-average baseline
+but is behind the closing line on both markets, and flat betting at pre-closing prices
+loses about 5% at Pinnacle and about 3% even at the best available price, with negative
+closing line value. This is the bar step 4 has to clear.
+
 ## Roadmap
 
 1. ~~Data pipeline~~
 2. ~~Models: a league-average baseline, then Dixon-Coles, converted to O/U and AH probabilities~~
-3. Walk-forward backtest: log loss and Brier score against de-vigged closing prices,
-   simulated betting at pre-closing prices, and closing line value, broken down by league
+3. ~~Walk-forward backtest: log loss and Brier score against de-vigged closing prices,
+   simulated betting at pre-closing prices, and closing line value, broken down by league~~
 4. Feature work: shots, home advantage per league, form weighting, xG
 5. Dashboard of upcoming fixtures showing fair odds next to bookmaker odds
