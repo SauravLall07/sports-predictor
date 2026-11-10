@@ -62,11 +62,29 @@ but is behind the closing line on both markets, and flat betting at pre-closing 
 loses about 5% at Pinnacle and about 3% even at the best available price, with negative
 closing line value. This is the bar step 4 has to clear.
 
+## Market-anchored blend
+
+`uv run predictor blend` writes [`reports/blend.md`](reports/blend.md). A logistic
+regression starts from the margin-free pre-closing average price and adds Dixon-Coles and
+form features (shots, shots on target, rest days, promoted teams), trained walk-forward by
+season from 2013.
+
+What it shows (2019/20 onward):
+* The blend is only a hair better than the pre-closing price, and still behind the
+  closing price. Dixon-Coles gets a **negative** weight, so where it disagrees with the
+  market the market tends to be right.
+* At Pinnacle prices it roughly breaks even, and at average prices it loses.
+* At the best price anywhere it makes +2.1% (EV>2%, about 21.7k bets). But a control
+  with **no model at all**, which just bets when the best price beats the margin-free
+  average, does better: +5.3% ROI and +3.8% CLV, though on fewer bets. Most of the
+  apparent edge comes from finding outlier prices, not from predicting football, and
+  those chances have shrunk every season.
+
 ## Roadmap
 
 1. ~~Data pipeline~~
 2. ~~Models: a league-average baseline, then Dixon-Coles, converted to O/U and AH probabilities~~
 3. ~~Walk-forward backtest: log loss and Brier score against de-vigged closing prices,
    simulated betting at pre-closing prices, and closing line value, broken down by league~~
-4. Feature work: shots, home advantage per league, form weighting, xG
+4. ~~Market-anchored blend: pre-closing price + model + form features~~ (see below)
 5. Dashboard of upcoming fixtures showing fair odds next to bookmaker odds
