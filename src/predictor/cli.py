@@ -1,0 +1,59 @@
+"""Command line entry point: `uv run predictor <command>`."""
+
+from __future__ import annotations
+
+import argparse
+
+from predictor.config import DB_PATH, LEAGUES, seasons
+
+
+def _summary() -> None:
+    from predictor.data.db import connect
+
+    with connect() as con:
+        print(
+            con.sql(
+                """
+                SELECT season,
+                       count(*) AS matches,
+                       count(DISTINCT league) AS leagues,
+                       round(avg(home_goals + away_goals), 2) AS goals_pg,
+                       round(avg((home_goals + away_goals > 2)::int), 3) AS over25_rate,
+                       count(pin_c_over) AS pin_close_ou,
+                       count(avg_c_over) AS avg_close_ou,
+                       count(bfe_c_over) AS exch_close_ou,
+                       count(ah_c_line) AS close_ah
+                FROM matches GROUP BY season ORDER BY season
+                """
+            )
+        )
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(prog="predictor")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    dl = sub.add_parser("download", help="download raw CSVs from football-data.co.uk")
+    dl.add_argument("--leagues", nargs="*", choices=list(LEAGUES))
+    dl.add_argument("--first-season", type=int, default=min(seasons()))
+
+    sub.add_parser("build-db", help=f"rebuild the matches table in {DB_PATH.name}")
+    sub.add_parser("update", help="download new data and rebuild the database")
+    sub.add_parser("summary", help="print coverage per season")
+
+    args = parser.parse_args(argv)
+    if args.cmd in ("download", "update"):
+        from predictor.data.download import download
+
+        first = getattr(args, "first_season", min(seasons()))
+        download(getattr(args, "leagues", None), seasons(first))
+    if args.cmd in ("build-db", "update"):
+        from predictor.data.db import build
+
+        print(f"matches table: {build():,} rows")
+    if args.cmd in ("summary", "update"):
+        _summary()
+
+
+if __name__ == "__main__":
+    main()
