@@ -181,6 +181,9 @@ def clean(raw: pd.DataFrame, league: str, season: int) -> pd.DataFrame:
                 out[col] = out[col].fillna(vals)
 
     _drop_bad_odds(out)
+    # handicap lines must be multiples of 0.25; a few raw rows have values like -0.390625
+    for col in ("ah_line", "ah_c_line"):
+        out.loc[((out[col] * 4) % 1).abs() > 1e-9, col] = float("nan")
     out = out.dropna(subset=["date", "home_goals", "away_goals"])
     for col in INT_COLUMNS:
         out[col] = out[col].astype("Int64")
