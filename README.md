@@ -40,10 +40,22 @@ Notes:
 * Impossible prices (odds of 1 or below, or markets whose implied probabilities don't add
   up to a plausible total) are blanked during cleaning.
 
+## Models
+
+* `LeagueAverage`: every match gets the league's recent average home and away goals. This
+  is the bar any real model has to clear.
+* `DixonColes`: attack and defence ratings per team plus home advantage and a low-score
+  correction, fitted with time-decay weights (half-life of about a year) and shrinkage
+  towards league average.
+* `walk_forward()` refits weekly on matches strictly before each week and predicts it.
+* `predictor.markets` turns a scoreline matrix into P(over 2.5), Asian handicap
+  win/push/loss (quarter lines included), fair odds and expected value, and removes the
+  bookmaker margin from prices (power or multiplicative method).
+
 ## Roadmap
 
 1. ~~Data pipeline~~
-2. Models: a league-average baseline, then Dixon-Coles, converted to O/U and AH probabilities
+2. ~~Models: a league-average baseline, then Dixon-Coles, converted to O/U and AH probabilities~~
 3. Walk-forward backtest: log loss and Brier score against de-vigged closing prices,
    simulated betting at pre-closing prices, and closing line value, broken down by league
 4. Feature work: shots, home advantage per league, form weighting, xG
