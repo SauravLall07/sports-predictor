@@ -114,6 +114,7 @@ def table(priced: pd.DataFrame, threshold: float = 0.02) -> pd.DataFrame:
     p = priced
     t = pd.DataFrame(
         {
+            "match_id": p["match_id"],
             "date": p["date"],
             "kickoff": p["kickoff"],
             "league": p["league"],

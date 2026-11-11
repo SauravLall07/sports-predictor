@@ -99,6 +99,16 @@ The first run builds the blend's training predictions (about 25 minutes, then ca
 
 Read the flags with the backtest in mind: at Pinnacle prices the blend only broke even.
 
+## Dashboard
+
+`uv run predictor dashboard` opens a local web app with two pages:
+* **Upcoming matches**: this week's fixtures with expected goals, model probabilities,
+  fair odds next to the best bookmaker prices, value flags, league filters and a
+  scoreline heatmap per match. Before Friday's fixtures are published it replays the
+  most recent fixture list instead.
+* **Track record**: the walk-forward backtest, with profit over time for each strategy,
+  ROI, closing line value, and accuracy against the Friday and closing prices.
+
 ## Roadmap
 
 1. ~~Data pipeline~~
@@ -106,4 +116,4 @@ Read the flags with the backtest in mind: at Pinnacle prices the blend only brok
 3. ~~Walk-forward backtest: log loss and Brier score against de-vigged closing prices,
    simulated betting at pre-closing prices, and closing line value, broken down by league~~
 4. ~~Market-anchored blend: pre-closing price + model + form features~~ (see below)
-5. ~~Upcoming fixtures with fair odds vs bookmaker odds (CLI)~~; a visual dashboard next
+5. ~~Upcoming fixtures with fair odds vs bookmaker odds (CLI)~~; ~~dashboard~~

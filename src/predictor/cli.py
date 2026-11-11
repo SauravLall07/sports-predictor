@@ -43,6 +43,7 @@ def main(argv: list[str] | None = None) -> None:
     bt = sub.add_parser("backtest", help="walk-forward backtest, writes reports/backtest.md")
     bt.add_argument("--start", default="2019-07-01")
     sub.add_parser("blend", help="market-anchored blend backtest, writes reports/blend.md")
+    sub.add_parser("dashboard", help="open the Streamlit dashboard in your browser")
     up = sub.add_parser("upcoming", help="price upcoming fixtures, writes data/upcoming.csv")
     up.add_argument("--date", help="treat this date (YYYY-MM-DD) as today")
 
@@ -62,6 +63,13 @@ def main(argv: list[str] | None = None) -> None:
         from predictor.backtest.report import run
 
         print(f"report written to {run(args.start)}")
+    if args.cmd == "dashboard":
+        import subprocess
+        import sys
+        from pathlib import Path
+
+        app = Path(__file__).with_name("dashboard.py")
+        subprocess.run([sys.executable, "-m", "streamlit", "run", str(app)], check=False)
     if args.cmd == "upcoming":
         from datetime import date as _date
 

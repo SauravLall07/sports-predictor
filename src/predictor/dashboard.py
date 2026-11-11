@@ -1,0 +1,266 @@
+"""Streamlit dashboard: `uv run predictor dashboard` (or `streamlit run` this file)."""
+
+from __future__ import annotations
+
+from datetime import date
+
+import altair as alt
+import pandas as pd
+import streamlit as st
+
+from predictor.config import LEAGUES, RAW_DIR
+
+st.set_page_config(page_title="Odds predictor", page_icon="⚽", layout="wide")
+
+VALUE_EV = 0.02
+
+
+# ---------------------------------------------------------------- data loaders
+@st.cache_data(show_spinner="Pricing fixtures (fits the models, about a minute)…", ttl=3600)
+def priced_fixtures(as_of: date, download: bool) -> pd.DataFrame:
+    from predictor.upcoming import load_fixtures, price
+
+    fx = load_fixtures(as_of, download=download)
+    return price(fx, as_of) if not fx.empty else fx
+
+
+@st.cache_data(show_spinner=False, ttl=3600)
+def fixture_dates(download: bool) -> list[date]:
+    from predictor.upcoming import load_fixtures
+
+    fx = load_fixtures(date(2000, 1, 1), download=download)
+    return sorted({pd.Timestamp(d).date() for d in fx["date"]}) if not fx.empty else []
+
+
+@st.cache_data(show_spinner="Loading the backtest (about a minute the first time)…")
+def track_record() -> dict:
+    from predictor.backtest.blend import bets, compare
+    from predictor.backtest.blend import run as blend_run
+    from predictor.backtest.run import add_market
+    from predictor.upcoming import PREDS_CACHE
+
+    if not PREDS_CACHE.exists():
+        return {}
+    df = blend_run(add_market(pd.read_parquet(PREDS_CACHE)))["frame"]
+    t = df[df["season"] >= 2019].copy()
+    same = t[t["ah_line"] == t["ah_c_line"]]
+    acc = pd.DataFrame(
+        {
+            "Over/under 2.5": compare(t, "p_blend_ou", "ou_mkt_pre", "mkt_over", "y_over"),
+            "Asian handicap": compare(same, "p_blend_ah", "ah_mkt_pre", "mkt_ah", "y_ah_pre"),
+        }
+    ).T
+    ctrl = t.copy()
+    ctrl["p_blend_ou"], ctrl["p_blend_ah"] = ctrl["ou_mkt_pre"], ctrl["ah_mkt_pre"]
+    strategies = {
+        "Model @ Pinnacle price": bets(t, "pin", VALUE_EV),
+        "Model @ best price": bets(t, "max", VALUE_EV),
+        "No model: best price beats average": bets(ctrl, "max", VALUE_EV),
+    }
+    dates = t.set_index("match_id")["date"]
+    for b in strategies.values():
+        b["date"] = pd.to_datetime(b["match_id"].map(dates))
+    return {"acc": acc, "bets": strategies}
+
+
+# ---------------------------------------------------------------- helpers
+def _pct(x):
+    return "" if pd.isna(x) else f"{x:+.1%}"
+
+
+def upcoming_page() -> None:
+    from predictor.upcoming import table
+
+    st.title("Upcoming matches")
+    st.caption(
+        "Fixtures and bookmaker odds from football-data.co.uk (updated around Tuesday and "
+        "Friday). Probabilities come from the market-anchored blend; *fair* odds are what the "
+        "model thinks each bet is worth, *best* is the highest bookmaker price."
+    )
+    download = st.sidebar.toggle("Download latest fixtures", value=True)
+    today = date.today()
+    df = priced_fixtures(today, download)
+    replay = None
+    if df.empty:
+        days = fixture_dates(download=False if (RAW_DIR / "fixtures.csv").exists() else download)
+        if not days:
+            st.info("No fixtures published yet. Check back on Friday.")
+            return
+        replay = days[0]
+        st.info(
+            f"No upcoming fixtures are published yet (football-data posts the weekend's "
+            f"games around Friday). Showing a **replay of the fixtures from {replay:%d %b}**, "
+            "priced with data available before that day."
+        )
+        df = priced_fixtures(replay, download=False)
+    t = table(df, VALUE_EV)
+
+    leagues = sorted(t["league"].unique(), key=list(LEAGUES).index)
+    c1, c2, c3 = st.columns([3, 1, 1])
+    chosen = c1.multiselect(
+        "Leagues", leagues, default=leagues, format_func=lambda c: f"{c} · {LEAGUES[c]}"
+    )
+    only_value = c2.toggle("Value bets only", value=False)
+    c3.metric("Value bets flagged", int((t["value_bet"] != "").sum()), help="EV > 2% at best price")
+    v = t[t["league"].isin(chosen)]
+    if only_value:
+        v = v[v["value_bet"] != ""]
+
+    show = v.assign(
+        best_ev=v["best_ev"].map(_pct),
+        p_over=(v["p_over"] * 100).round(1),
+        p_ah_home=(v["p_ah_home"] * 100).round(1),
+    )[
+        [
+            "date",
+            "kickoff",
+            "league",
+            "match",
+            "xg_home",
+            "xg_away",
+            "p_over",
+            "fair_over",
+            "best_over",
+            "fair_under",
+            "best_under",
+            "ah_line",
+            "p_ah_home",
+            "fair_ah_home",
+            "best_ah_home",
+            "fair_ah_away",
+            "best_ah_away",
+            "value_bet",
+            "best_ev",
+        ]
+    ]
+    st.dataframe(
+        show,
+        hide_index=True,
+        width="stretch",
+        height=min(38 * (len(show) + 1), 560),
+        column_config={
+            "xg_home": st.column_config.NumberColumn("xG home", format="%.2f"),
+            "xg_away": st.column_config.NumberColumn("xG away", format="%.2f"),
+            "p_over": st.column_config.NumberColumn("Over 2.5 %", format="%.1f"),
+            "p_ah_home": st.column_config.NumberColumn("AH home %", format="%.1f"),
+            "ah_line": st.column_config.NumberColumn("AH line (home)", format="%+.2f"),
+            "value_bet": "Value",
+            "best_ev": "EV @ best",
+        },
+    )
+
+    st.subheader("Match detail")
+    if v.empty:
+        return
+    pick = st.selectbox(
+        "Match", v.index, format_func=lambda i: f"{v.at[i, 'date']} · {v.at[i, 'match']}"
+    )
+    row = df.loc[df["match_id"] == v.at[pick, "match_id"]].iloc[0]
+    from predictor.models.poisson import score_matrix
+
+    mat = score_matrix(row["lam_home"], row["lam_away"], 0.0, max_goals=5)
+    grid = pd.DataFrame(
+        [(i, j, mat[i, j]) for i in range(6) for j in range(6)], columns=["home", "away", "p"]
+    )
+    l, r = st.columns([1, 1])
+    heat = (
+        alt.Chart(grid)
+        .mark_rect()
+        .encode(
+            x=alt.X("away:O", title=f"{row['away']} goals"),
+            y=alt.Y("home:O", title=f"{row['home']} goals", sort="descending"),
+            color=alt.Color("p:Q", scale=alt.Scale(scheme="blues"), legend=None),
+            tooltip=[alt.Tooltip("p:Q", format=".1%", title="probability")],
+        )
+    )
+    text = heat.mark_text(fontSize=11).encode(
+        text=alt.Text("p:Q", format=".0%"),
+        color=alt.condition(alt.datum.p > 0.08, alt.value("white"), alt.value("#333")),
+    )
+    l.altair_chart(
+        (heat + text).properties(height=300, title="Scoreline probabilities (model)"),
+        width="stretch",
+    )
+    pm = row["ou_mkt_pre"]
+    r.markdown(
+        f"""
+**{row["home"]} v {row["away"]}** ({LEAGUES[row["league"]]})
+
+| | Model blend | Market (margin removed) |
+|---|---|---|
+| Over 2.5 | {row["p_over_blend"]:.1%} | {pm:.1%} |
+| Home at AH {row["ah_line"]:+.2f} | {row["p_ah_home_blend"]:.1%} | {row["ah_mkt_pre"]:.1%} |
+
+Expected goals: **{row["lam_home"]:.2f} – {row["lam_away"]:.2f}**.
+The blend starts from the market price and nudges it using the model and recent form,
+so big disagreements are rare by design.
+"""
+    )
+
+
+def track_record_page() -> None:
+    st.title("Track record")
+    st.caption(
+        "Walk-forward backtest, 2019/20 to now, 22 leagues. Every prediction uses only data "
+        "from before the match. Bets are 1 unit at the Friday/Tuesday price when expected "
+        "value is above 2%; closing line value (CLV) compares that price with the final price."
+    )
+    tr = track_record()
+    if not tr:
+        st.warning("Run `uv run predictor upcoming` once to build the backtest predictions.")
+        return
+    rows = []
+    for name, b in tr["bets"].items():
+        rows.append(
+            {
+                "Strategy": name,
+                "Bets": len(b),
+                "Profit (units)": round(b["profit"].sum(), 1),
+                "ROI": _pct(b["profit"].mean()),
+                "Avg CLV": _pct(b["clv"].mean()),
+            }
+        )
+    st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+
+    curves = []
+    for name, b in tr["bets"].items():
+        c = b.sort_values("date")[["date", "profit"]].copy()
+        c["cumulative"] = c["profit"].cumsum()
+        c["Strategy"] = name
+        curves.append(c.iloc[:: max(1, len(c) // 600)])
+    chart = (
+        alt.Chart(pd.concat(curves))
+        .mark_line()
+        .encode(
+            x=alt.X("date:T", title=None, axis=alt.Axis(format="%b %Y")),
+            y=alt.Y("cumulative:Q", title="Cumulative profit (units)"),
+            color=alt.Color("Strategy:N", legend=alt.Legend(orient="bottom", title=None)),
+        )
+        .properties(height=340)
+    )
+    st.altair_chart(chart, width="stretch")
+
+    st.subheader("Accuracy vs the market (log loss, lower is better)")
+    acc = tr["acc"].rename(
+        columns={
+            "n": "Matches",
+            "ll_blend": "Model blend",
+            "ll_pre_market": "Friday price",
+            "ll_close_market": "Closing price",
+        }
+    )
+    st.dataframe(
+        acc.style.format({"Matches": "{:,.0f}"} | {c: "{:.4f}" for c in acc.columns[1:]}),
+        width="stretch",
+    )
+    st.info(
+        "Honest summary: the model is level with the Friday price and behind the closing "
+        "price, so at Pinnacle it roughly breaks even. Most profit at best prices comes from "
+        "finding bookmakers out of line with the rest of the market, and those chances have "
+        "shrunk every season."
+    )
+
+
+page = st.sidebar.radio("Page", ["Upcoming matches", "Track record"])
+st.sidebar.caption(f"Data: football-data.co.uk · {len(LEAGUES)} leagues")
+(upcoming_page if page == "Upcoming matches" else track_record_page)()

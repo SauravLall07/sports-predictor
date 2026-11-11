@@ -7,6 +7,7 @@ from predictor.upcoming import table
 def test_table_fair_odds_and_value_flags():
     p = pd.DataFrame(
         {
+            "match_id": ["m1", "m2"],
             "date": ["2026-11-14", "2026-11-14"],
             "kickoff": ["15:00", "17:30"],
             "league": ["E0", "E1"],
