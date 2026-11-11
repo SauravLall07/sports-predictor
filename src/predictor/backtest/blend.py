@@ -132,6 +132,25 @@ def walk_forward_blend(
     return out
 
 
+def fit_final(df: pd.DataFrame, market: str, C: float = 1.0):
+    """Fit the blend on every labelled row (for predicting matches not yet played)."""
+    X, cols = _design(df, market)
+    y = df["y_over"] if market == "ou" else df["y_ah_pre"]
+    ok = X.notna().all(axis=1) & y.notna()
+    clf = make_pipeline(StandardScaler(), LogisticRegression(C=C, max_iter=1000))
+    clf.fit(X[ok], y[ok])
+    return clf, cols
+
+
+def predict_blend(clf, df: pd.DataFrame, market: str) -> pd.Series:
+    X, _ = _design(df, market)
+    out = pd.Series(np.nan, index=df.index)
+    ok = X.notna().all(axis=1)
+    if ok.any():
+        out[ok] = clf.predict_proba(X[ok])[:, 1]
+    return out
+
+
 def _logloss(p, y):
     p = np.clip(p, EPS, 1 - EPS)
     return float(np.mean(-(y * np.log(p) + (1 - y) * np.log(1 - p))))

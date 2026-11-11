@@ -43,6 +43,8 @@ def main(argv: list[str] | None = None) -> None:
     bt = sub.add_parser("backtest", help="walk-forward backtest, writes reports/backtest.md")
     bt.add_argument("--start", default="2019-07-01")
     sub.add_parser("blend", help="market-anchored blend backtest, writes reports/blend.md")
+    up = sub.add_parser("upcoming", help="price upcoming fixtures, writes data/upcoming.csv")
+    up.add_argument("--date", help="treat this date (YYYY-MM-DD) as today")
 
     args = parser.parse_args(argv)
     if args.cmd in ("download", "update"):
@@ -60,6 +62,21 @@ def main(argv: list[str] | None = None) -> None:
         from predictor.backtest.report import run
 
         print(f"report written to {run(args.start)}")
+    if args.cmd == "upcoming":
+        from datetime import date as _date
+
+        import pandas as pd
+
+        from predictor.upcoming import run as upcoming
+
+        today = _date.fromisoformat(args.date) if args.date else None
+        t = upcoming(today)
+        if t.empty:
+            print("No upcoming fixtures published yet (football-data updates Tue and Fri).")
+        else:
+            with pd.option_context("display.width", 250, "display.max_columns", 30):
+                print(t.to_string(index=False))
+            print(f"\n{(t['value_bet'] != '').sum()} value bets flagged (EV > 2% at best price)")
     if args.cmd == "blend":
         from predictor.backtest.blend import report
         from predictor.config import ROOT

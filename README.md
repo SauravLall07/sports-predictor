@@ -88,6 +88,17 @@ accuracy from 0.7257 to 0.7127, and a shots-on-target version adds less noisy fe
 Neither moves the market-anchored blend closer to the closing price, and CLV at
 Pinnacle stays about -1.5%.
 
+## Upcoming matches
+
+`uv run predictor upcoming` downloads football-data's free `fixtures.csv` (updated around
+Tuesday and Friday), fits the cross-division model on everything up to today, and prints
+each fixture with expected goals, blend probabilities, fair odds next to the best
+bookmaker prices, and a value flag where expected value at the best price is above 2%.
+It also saves the table to `data/upcoming.csv`. `--date YYYY-MM-DD` replays a past week.
+The first run builds the blend's training predictions (about 25 minutes, then cached).
+
+Read the flags with the backtest in mind: at Pinnacle prices the blend only broke even.
+
 ## Roadmap
 
 1. ~~Data pipeline~~
@@ -95,4 +106,4 @@ Pinnacle stays about -1.5%.
 3. ~~Walk-forward backtest: log loss and Brier score against de-vigged closing prices,
    simulated betting at pre-closing prices, and closing line value, broken down by league~~
 4. ~~Market-anchored blend: pre-closing price + model + form features~~ (see below)
-5. Dashboard of upcoming fixtures showing fair odds next to bookmaker odds
+5. ~~Upcoming fixtures with fair odds vs bookmaker odds (CLI)~~; a visual dashboard next

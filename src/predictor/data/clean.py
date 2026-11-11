@@ -152,8 +152,11 @@ def _parse_dates(s: pd.Series) -> pd.Series:
     return four.fillna(two).dt.date
 
 
-def clean(raw: pd.DataFrame, league: str, season: int) -> pd.DataFrame:
-    """Map one raw league-season frame onto the canonical schema (played matches only)."""
+def clean(raw: pd.DataFrame, league: str, season: int, played_only: bool = True) -> pd.DataFrame:
+    """Map one raw league-season frame onto the canonical schema.
+
+    With `played_only=False` unplayed fixtures (no score yet) are kept, e.g. for
+    football-data's upcoming `fixtures.csv`."""
     raw = raw.dropna(subset=["HomeTeam", "AwayTeam"])
     raw = raw[raw["HomeTeam"].str.strip() != ""]
     out = pd.DataFrame(index=raw.index)
@@ -184,7 +187,7 @@ def clean(raw: pd.DataFrame, league: str, season: int) -> pd.DataFrame:
     # handicap lines must be multiples of 0.25; a few raw rows have values like -0.390625
     for col in ("ah_line", "ah_c_line"):
         out.loc[((out[col] * 4) % 1).abs() > 1e-9, col] = float("nan")
-    out = out.dropna(subset=["date", "home_goals", "away_goals"])
+    out = out.dropna(subset=["date", "home_goals", "away_goals"] if played_only else ["date"])
     for col in INT_COLUMNS:
         out[col] = out[col].astype("Int64")
     out["match_id"] = (
