@@ -13,14 +13,23 @@ broke even, and only the best-available price showed a small profit (reports/ble
 
 from __future__ import annotations
 
+import math
 from datetime import date
 
 import numpy as np
 import pandas as pd
 import requests
 
-from predictor.backtest.blend import build_frame, fit_final, logit, predict_blend
+from predictor.backtest.blend import (
+    BOOKS,
+    build_frame,
+    fit_final,
+    logit,
+    net_odds,
+    predict_blend,
+)
 from predictor.backtest.run import add_market, predict_pyramid
+from predictor.backtest.settle import settle_ah, settle_over
 from predictor.config import DATA_DIR, LEAGUES, RAW_DIR, seasons
 from predictor.data.clean import clean, read_raw
 from predictor.data.db import matches
@@ -169,36 +178,12 @@ __all__ = ["load_fixtures", "logit", "price", "run", "table"]
 # last two seasons were negative on small samples.
 SLIP_RULE = {"model_edge": 0.02, "market_edge": 0.02}
 
+# side, blend prob, market prob, price-column suffix
 _SIDES = [
-    # side, blend prob, market prob, best price col, named-bookmaker cols
-    (
-        "over",
-        lambda r: r["p_over_blend"],
-        lambda r: r["ou_mkt_pre"],
-        "max_over",
-        {"Bet365": "b365_over", "Betfair Exchange": "bfe_over"},
-    ),
-    (
-        "under",
-        lambda r: 1 - r["p_over_blend"],
-        lambda r: 1 - r["ou_mkt_pre"],
-        "max_under",
-        {"Bet365": "b365_under", "Betfair Exchange": "bfe_under"},
-    ),
-    (
-        "ah_home",
-        lambda r: r["p_ah_home_blend"],
-        lambda r: r["ah_mkt_pre"],
-        "max_ahh",
-        {"Bet365": "b365_ahh", "Betfair Exchange": "bfe_ahh"},
-    ),
-    (
-        "ah_away",
-        lambda r: 1 - r["p_ah_home_blend"],
-        lambda r: 1 - r["ah_mkt_pre"],
-        "max_aha",
-        {"Bet365": "b365_aha", "Betfair Exchange": "bfe_aha"},
-    ),
+    ("over", lambda r: r["p_over_blend"], lambda r: r["ou_mkt_pre"], "over"),
+    ("under", lambda r: 1 - r["p_over_blend"], lambda r: 1 - r["ou_mkt_pre"], "under"),
+    ("ah_home", lambda r: r["p_ah_home_blend"], lambda r: r["ah_mkt_pre"], "ahh"),
+    ("ah_away", lambda r: 1 - r["p_ah_home_blend"], lambda r: 1 - r["ah_mkt_pre"], "aha"),
 ]
 
 
@@ -228,38 +213,42 @@ def bet_slip(
     cap: float = 0.02,
     model_edge: float = SLIP_RULE["model_edge"],
     market_edge: float = SLIP_RULE["market_edge"],
-    watch_within: float = 0.03,
+    watch_within: float = 0.02,
+    books: tuple[str, ...] = tuple(BOOKS),
 ) -> pd.DataFrame:
-    """Concrete bets: what to back, the minimum odds worth taking, where the price was
-    seen, and the stake. At most one bet per market (O/U, Asian handicap) per match.
+    """Concrete bets: what to back, the minimum odds worth taking, which bookmaker has the
+    price, and the stake. At most one bet per market (O/U, Asian handicap) per match.
 
-    `status` is "Bet" when the best price clears both edges, or "Watch" when it is within
-    `watch_within` of the minimum odds and the model already sees value: take it only if
-    you can find a bookmaker offering the minimum odds."""
+    Prices come only from `books` (Pinnacle, Bet365, Betfair Exchange net of commission),
+    never from the market-wide maximum, which includes outliers most people cannot get.
+    `status` is "Bet" when the price clears both edges, or "Watch" when the model already
+    sees value but the price is up to `watch_within` short: take it only if you can find
+    the minimum odds elsewhere."""
     rows = []
     for _, r in priced.iterrows():
         for market in (_SIDES[:2], _SIDES[2:]):
             best = None
-            for side, pm, pk, best_col, named in market:
-                p_model, p_mkt, price = pm(r), pk(r), r.get(best_col)
-                if any(pd.isna(x) for x in (p_model, p_mkt, price)):
+            for side, pm, pk, suffix in market:
+                p_model, p_mkt = pm(r), pk(r)
+                offers = {
+                    BOOKS[b]: float(net_odds(r[f"{b}_{suffix}"], b))
+                    for b in books
+                    if f"{b}_{suffix}" in r and not pd.isna(r[f"{b}_{suffix}"])
+                }
+                if not offers or pd.isna(p_model) or pd.isna(p_mkt):
                     continue
                 if side.startswith("ah") and pd.isna(r["ah_line"]):
                     continue
-                # lowest odds at which both edges clear their thresholds
+                where, price = max(offers.items(), key=lambda kv: kv[1])
+                price = math.floor(price * 100 + 1e-9) / 100  # as quoted, after commission
+                # lowest odds at which both edges clear their thresholds, rounded up
                 min_odds = max((1 + model_edge) / p_model, (1 + market_edge) / p_mkt)
+                min_odds = math.ceil(min_odds * 100 - 1e-9) / 100
                 gap = price / min_odds
                 ok = gap >= 1
-                # a "Watch" needs the model to like the bet already; only the market
-                # confirmation (a price out of line with the average) is missing
                 watch = gap >= 1 - watch_within and p_model * price - 1 >= model_edge
                 if not (ok or watch) or (best is not None and gap <= best["_gap"]):
                     continue
-                seen = [
-                    f"{n} {r[c]:.2f}"
-                    for n, c in named.items()
-                    if c in r and not pd.isna(r[c]) and r[c] >= min_odds
-                ]
                 best = {
                     "_gap": gap,
                     "status": "Bet" if ok else "Watch",
@@ -268,37 +257,86 @@ def bet_slip(
                     "kickoff": r.get("kickoff"),
                     "league": r["league"],
                     "match": f"{r['home']} v {r['away']}",
+                    "side": side,
+                    "ah_line": r["ah_line"],
                     "bet": _label(side, r),
-                    "min_odds": round(min_odds + 0.005, 2),  # round up: never below the rule
-                    "best_price": round(float(price), 2),
-                    "where": ", ".join(seen)
-                    if seen
-                    else ("best price across bookmakers" if ok else ""),
+                    "min_odds": min_odds,
+                    "best_price": price,
+                    "where": where,
                     "model_prob": round(float(p_model), 3),
                     "market_prob": round(float(p_mkt), 3),
                     "model_ev": round(float(p_model * price - 1), 3),
-                    "stake": kelly_stake(p_model, float(price), bankroll, kelly_fraction, cap)
+                    "stake": kelly_stake(p_model, price, bankroll, kelly_fraction, cap)
                     if ok
                     else 0.0,
                 }
             if best is not None:
                 best.pop("_gap")
                 rows.append(best)
-    cols = [
-        "status",
-        "match_id",
-        "date",
-        "kickoff",
-        "league",
-        "match",
-        "bet",
-        "min_odds",
-        "best_price",
-        "where",
-        "model_prob",
-        "market_prob",
-        "model_ev",
-        "stake",
-    ]
-    out = pd.DataFrame(rows, columns=cols)
+    out = pd.DataFrame(rows, columns=SLIP_COLUMNS)
     return out.sort_values(["status", "date", "kickoff", "league"]).reset_index(drop=True)
+
+
+SLIP_COLUMNS = [
+    "status",
+    "match_id",
+    "date",
+    "kickoff",
+    "league",
+    "match",
+    "side",
+    "ah_line",
+    "bet",
+    "min_odds",
+    "best_price",
+    "where",
+    "model_prob",
+    "market_prob",
+    "model_ev",
+    "stake",
+]
+BET_LOG = DATA_DIR / "bet_log.csv"
+
+
+def log_slip(slip: pd.DataFrame, path=BET_LOG, logged: date | None = None) -> int:
+    """Append a slip's bets (not the watch list) to the paper-trading log. Returns how
+    many new rows were added. Re-running for the same round adds nothing."""
+    new = slip[slip["status"] == "Bet"].assign(logged=(logged or date.today()).isoformat())
+    old = pd.read_csv(path) if path.exists() else pd.DataFrame(columns=new.columns)
+    key = ["match_id", "side"]
+    seen = set(map(tuple, old[key].astype(str).to_numpy()))
+    add = new[[tuple(k) not in seen for k in new[key].astype(str).to_numpy()]]
+    if add.empty:
+        return 0
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pd.concat([old, add], ignore_index=True).to_csv(path, index=False)
+    return len(add)
+
+
+def settle_log(path=BET_LOG, results: pd.DataFrame | None = None) -> pd.DataFrame:
+    """The paper-trading log with results filled in from the matches table: `profit` per
+    unit staked at `best_price` (NaN until the match is played) and `pnl` in money."""
+    if not path.exists():
+        return pd.DataFrame(columns=[*SLIP_COLUMNS, "logged", "score", "profit", "pnl"])
+    log = pd.read_csv(path)
+    if results is None:
+        ids = ", ".join(f"'{m}'" for m in log["match_id"].str.replace("'", "''")) or "''"
+        results = matches(where=f"match_id IN ({ids})")
+    res = results.set_index("match_id")[["home_goals", "away_goals"]]
+    log = log.join(res, on="match_id")
+    profit = np.full(len(log), np.nan)
+    for i, r in enumerate(log.itertuples()):
+        if pd.isna(r.home_goals):
+            continue
+        hg, ag = [r.home_goals], [r.away_goals]
+        if r.side in ("over", "under"):
+            profit[i] = settle_over(hg, ag, [r.best_price], over=r.side == "over")[0]
+        else:
+            profit[i] = settle_ah(hg, ag, [r.ah_line], [r.best_price], home=r.side == "ah_home")[0]
+    log["score"] = [
+        "" if pd.isna(h) else f"{int(h)}-{int(a)}"
+        for h, a in zip(log["home_goals"], log["away_goals"])
+    ]
+    log["profit"] = profit
+    log["pnl"] = np.where(log["status"] == "Bet", profit * log["stake"], np.nan)
+    return log.drop(columns=["home_goals", "away_goals"])

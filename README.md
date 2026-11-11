@@ -113,15 +113,21 @@ Read the flags with the backtest in mind: at Pinnacle prices the blend only brok
 ## Bet slip
 
 `uv run predictor bets --bankroll 1000` (or the dashboard's Bet slip page) lists what to
-back this round. A bet qualifies when the best price is at least 2% above the model's fair
-price **and** at least 2% above the market's average fair price (margin removed); this
-combined rule was the best in the backtest (1,213 bets since 2019/20, ROI +8.3%, closing
-line value +4.9%, but 2025/26 and 2026/27 were negative on small samples). Each line gives
-the bet, the **minimum odds** worth taking, where the price was seen, and a fractional
+back this round. A bet qualifies when a price you can actually get (Pinnacle, Bet365, or
+Betfair Exchange after 2% commission) is at least 2% above the model's fair price **and**
+at least 2% above the market's average fair price (margin removed). Each line gives the
+bet, the **minimum odds** worth taking, which bookmaker has the price, and a fractional
 Kelly stake (default quarter Kelly, capped at 2% of bankroll). At most one over/under and
-one handicap bet per match. A **watch list** shows bets the model already likes whose best
-price is up to 3% short of the minimum: take them only if you find the minimum odds.
-The slip is saved to `data/bet_slip.csv`.
+one handicap bet per match. A **watch list** shows bets the model likes whose price is up
+to 2% short of the minimum.
+
+Bets are priced at named bookmakers, never at football-data's market-wide maximum
+(`max_*`), which includes outliers and errors (e.g. 2.50 when Bet365 and Betfair are near
+2.00). At the market-wide maximum the rule backtests at +8.3% ROI over 1,213 bets; at real
+bookmakers it is +3.4% over 370 bets with +1.3% CLV, which is not distinguishable from
+break-even. So paper-trade first: `predictor bets` saves each slip to `data/bet_log.csv`,
+and `predictor tracker` (or the dashboard) settles it once results arrive via
+`predictor update`.
 
 ## Roadmap
 

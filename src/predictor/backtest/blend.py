@@ -166,6 +166,27 @@ def compare(df: pd.DataFrame, p_col: str, pre_col: str, close_col: str, y_col: s
     }
 
 
+BOOKS = {"pin": "Pinnacle", "b365": "Bet365", "bfe": "Betfair Exchange"}
+EXCHANGE_COMMISSION = 0.02
+_PRICE_SIDES = ("over", "under", "ahh", "aha")
+
+
+def net_odds(odds, book: str):
+    """Odds after exchange commission on winnings (bookmaker odds unchanged)."""
+    return 1 + (odds - 1) * (1 - EXCHANGE_COMMISSION) if book == "bfe" else odds
+
+
+def add_book_prices(df: pd.DataFrame, books=tuple(BOOKS), prefix: str = "real") -> pd.DataFrame:
+    """Add `{prefix}_{side}` columns: the best price among `books` you can actually bet
+    with (Betfair net of commission). The market-wide `max_*` columns include outliers
+    and errors from bookmakers most people cannot use, so bets are priced on these."""
+    out = df.copy()
+    for side in _PRICE_SIDES:
+        cols = [net_odds(out[f"{b}_{side}"], b) for b in books if f"{b}_{side}" in out]
+        out[f"{prefix}_{side}"] = pd.concat(cols, axis=1).max(axis=1) if cols else np.nan
+    return out
+
+
 def bets(
     df: pd.DataFrame, book: str, threshold: float, market_edge: float | None = None
 ) -> pd.DataFrame:

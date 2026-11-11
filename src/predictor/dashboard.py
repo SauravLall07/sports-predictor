@@ -34,7 +34,7 @@ def fixture_dates(download: bool) -> list[date]:
 
 @st.cache_data(show_spinner="Loading the backtest (about a minute the first time)…")
 def track_record() -> dict:
-    from predictor.backtest.blend import bets, compare
+    from predictor.backtest.blend import add_book_prices, bets, compare
     from predictor.backtest.blend import run as blend_run
     from predictor.backtest.run import add_market
     from predictor.upcoming import PREDS_CACHE
@@ -50,13 +50,12 @@ def track_record() -> dict:
             "Asian handicap": compare(same, "p_blend_ah", "ah_mkt_pre", "mkt_ah", "y_ah_pre"),
         }
     ).T
-    ctrl = t.copy()
-    ctrl["p_blend_ou"], ctrl["p_blend_ah"] = ctrl["ou_mkt_pre"], ctrl["ah_mkt_pre"]
+    t = add_book_prices(t)
     strategies = {
+        "Bet slip rule @ real bookmakers": bets(t, "real", VALUE_EV, VALUE_EV),
         "Model @ Pinnacle price": bets(t, "pin", VALUE_EV),
-        "Model @ best price": bets(t, "max", VALUE_EV),
-        "No model: best price beats average": bets(ctrl, "max", VALUE_EV),
-        "Bet slip rule (model + market edge)": bets(t, "max", VALUE_EV, VALUE_EV),
+        "Model @ real bookmakers": bets(t, "real", VALUE_EV),
+        "Bet slip rule @ market-wide best price": bets(t, "max", VALUE_EV, VALUE_EV),
     }
     dates = t.set_index("match_id")["date"]
     for b in strategies.values():
@@ -206,14 +205,20 @@ so big disagreements are rare by design.
 
 
 def bet_slip_page() -> None:
-    from predictor.upcoming import bet_slip
+    from predictor.upcoming import BET_LOG, bet_slip, log_slip, settle_log
 
     st.title("Bet slip")
     st.caption(
-        "Exactly what to back this round. A bet qualifies when the price is at least 2% above "
-        "what the model thinks is fair **and** at least 2% above the market's average fair "
-        "price (margin removed). That combined rule did best in the backtest. At most one "
-        "over/under and one handicap bet per match. Stakes are fractional Kelly, capped."
+        "What to back this round. A bet qualifies when a price you can actually get "
+        "(Pinnacle, Bet365, or Betfair Exchange after 2% commission) is at least 2% above "
+        "the model's fair price **and** at least 2% above the market's average fair price. "
+        "At most one over/under and one handicap bet per match. Stakes are fractional Kelly, "
+        "capped."
+    )
+    st.warning(
+        "**Paper-trade first.** At real bookmakers this rule made +3.4% over 370 backtest "
+        "bets, which is too few to tell apart from breaking even. Save each slip to the "
+        "tracker below and check the live results for a few weeks before staking money."
     )
     c1, c2, c3 = st.columns(3)
     bankroll = c1.number_input("Bankroll", min_value=10.0, value=1000.0, step=100.0)
@@ -231,69 +236,86 @@ def bet_slip_page() -> None:
     watch = slip[slip["status"] == "Watch"]
 
     m1, m2, m3 = st.columns(3)
-    m1.metric("Bets to place", len(place))
+    m1.metric("Bets", len(place))
     m2.metric("Total stake", f"{place['stake'].sum():,.2f}")
-    m3.metric("Watch list", len(watch), help="Model sees value, price slightly too short")
+    m3.metric("Watch list", len(watch), help="Model sees value, price up to 2% too short")
 
     cfg = {
         "min_odds": st.column_config.NumberColumn("Min odds", format="%.2f"),
-        "best_price": st.column_config.NumberColumn("Best price seen", format="%.2f"),
+        "best_price": st.column_config.NumberColumn("Best price", format="%.2f"),
         "model_prob": st.column_config.NumberColumn("Model %", format="percent"),
         "market_prob": st.column_config.NumberColumn("Market %", format="percent"),
         "model_ev": st.column_config.NumberColumn("Model EV", format="percent"),
         "stake": st.column_config.NumberColumn("Stake", format="%.2f"),
         "where": "Where",
+        "score": "Score",
+        "profit": st.column_config.NumberColumn("Profit / unit", format="%+.2f"),
+        "pnl": st.column_config.NumberColumn("Profit", format="%+.2f"),
     }
-    st.subheader("Bets to place")
+    hidden = ["status", "match_id", "side", "ah_line"]
+    st.subheader("Bets")
     if place.empty:
-        st.success(
-            "No bet clears both edges this round. That is normal: in the backtest the rule "
-            "found about 3 bets a week across all 22 leagues, and fewer lately."
-        )
+        st.success("No bet clears both edges this round. Most rounds have none or a few.")
     else:
         st.dataframe(
-            place.drop(columns=["status", "match_id"]),
-            hide_index=True,
-            width="stretch",
-            column_config=cfg,
+            place.drop(columns=hidden), hide_index=True, width="stretch", column_config=cfg
         )
-    st.subheader("Watch list")
-    st.caption(
-        "The model already likes these, but no bookmaker in the data beats the market by "
-        "enough yet. Back them only if you find a price at or above **Min odds**, staking "
-        "as you would for a bet above."
-    )
-    if watch.empty:
-        st.write("Nothing close this round.")
-    else:
+        replay = pd.to_datetime(place["date"]).min().date() < date.today()
+        if st.button(
+            "Save these bets to the tracker",
+            type="primary",
+            disabled=replay,
+            help="Replays of past rounds can't be saved" if replay else None,
+        ):
+            n = log_slip(place)
+            st.toast(f"Saved {n} new bets" if n else "These bets are already in the tracker")
+    with st.expander(f"Watch list ({len(watch)})"):
+        st.caption(
+            "The model already likes these, but no bookmaker in the data offers enough. "
+            "Back one only if your bookmaker offers at least **Min odds**."
+        )
         st.dataframe(
-            watch.drop(columns=["status", "match_id", "where", "stake"]),
+            watch.drop(columns=[*hidden, "stake"]),
             hide_index=True,
             width="stretch",
             column_config=cfg,
         )
 
+    st.subheader("Tracker (paper trading)")
+    log = settle_log()
+    if log.empty:
+        st.write(
+            f"No saved bets yet. Save a slip above, or run `uv run predictor bets`, which "
+            f"saves automatically to `{BET_LOG.name}`. Results fill in after "
+            "`uv run predictor update`."
+        )
+    else:
+        done = log[log["profit"].notna()]
+        t1, t2, t3, t4 = st.columns(4)
+        t1.metric("Bets saved", len(log))
+        t2.metric("Settled", len(done))
+        t3.metric("Profit", f"{done['pnl'].sum():+,.2f}")
+        t4.metric("ROI per unit", _pct(done["profit"].mean()) if len(done) else "–")
+        show = log.drop(columns=[*hidden, "market_prob", "model_ev"])
+        st.dataframe(show.iloc[::-1], hide_index=True, width="stretch", column_config=cfg)
+
     tr = track_record()
     if tr:
-        b = tr["bets"]["Bet slip rule (model + market edge)"]
-        st.subheader("How this rule did in the backtest")
-        by = b.groupby("season").agg(
-            Bets=("profit", "size"), ROI=("profit", "mean"), CLV=("clv", "mean")
-        )
-        by.index = [f"{s}/{str(s + 1)[2:]}" for s in by.index]
-        st.dataframe(
-            by.style.format({"ROI": "{:+.1%}", "CLV": "{:+.1%}"}),
-            width="stretch",
-        )
-        st.caption(
-            f"All seasons: {len(b):,} bets, ROI {b['profit'].mean():+.1%}, closing line value "
-            f"{b['clv'].mean():+.1%}, flat 1-unit stakes at the best price."
-        )
-    st.warning(
-        "Read before betting: profit came mostly from 2019 to 2024 and the last two seasons "
-        "were negative on small samples. Best prices are often at one bookmaker and move "
-        "quickly, and bookmakers limit accounts that keep beating them. Only stake what you "
-        "can afford to lose."
+        bt = tr["bets"]["Bet slip rule @ real bookmakers"]
+        with st.expander("How this rule did in the backtest"):
+            by = bt.groupby("season").agg(
+                Bets=("profit", "size"), ROI=("profit", "mean"), CLV=("clv", "mean")
+            )
+            by.index = [f"{s}/{str(s + 1)[2:]}" for s in by.index]
+            st.dataframe(by.style.format({"ROI": "{:+.1%}", "CLV": "{:+.1%}"}), width="stretch")
+            st.caption(
+                f"All seasons: {len(bt):,} bets, ROI {bt['profit'].mean():+.1%}, closing line "
+                f"value {bt['clv'].mean():+.1%}, flat stakes. Using the market-wide best price "
+                "instead looks much better (+8%) but relies on outlier prices from "
+                "bookmakers most people can't use."
+            )
+    st.caption(
+        "Bookmakers limit accounts that keep beating them. Only stake what you can afford to lose."
     )
 
 
@@ -354,9 +376,9 @@ def track_record_page() -> None:
     )
     st.info(
         "Honest summary: the model is level with the Friday price and behind the closing "
-        "price, so at Pinnacle it roughly breaks even. Most profit at best prices comes from "
-        "finding bookmakers out of line with the rest of the market, and those chances have "
-        "shrunk every season."
+        "price. At bookmakers you can actually use (Pinnacle, Bet365, Betfair) no strategy "
+        "here has a proven edge yet. The market-wide best price looks profitable, but it "
+        "includes outlier prices most people can't get."
     )
 
 
