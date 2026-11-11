@@ -101,13 +101,27 @@ Read the flags with the backtest in mind: at Pinnacle prices the blend only brok
 
 ## Dashboard
 
-`uv run predictor dashboard` opens a local web app with two pages:
+`uv run predictor dashboard` opens a local web app with three pages:
 * **Upcoming matches**: this week's fixtures with expected goals, model probabilities,
   fair odds next to the best bookmaker prices, value flags, league filters and a
   scoreline heatmap per match. Before Friday's fixtures are published it replays the
   most recent fixture list instead.
+* **Bet slip**: the exact bets to place (see below), with stakes for your bankroll.
 * **Track record**: the walk-forward backtest, with profit over time for each strategy,
   ROI, closing line value, and accuracy against the Friday and closing prices.
+
+## Bet slip
+
+`uv run predictor bets --bankroll 1000` (or the dashboard's Bet slip page) lists what to
+back this round. A bet qualifies when the best price is at least 2% above the model's fair
+price **and** at least 2% above the market's average fair price (margin removed); this
+combined rule was the best in the backtest (1,213 bets since 2019/20, ROI +8.3%, closing
+line value +4.9%, but 2025/26 and 2026/27 were negative on small samples). Each line gives
+the bet, the **minimum odds** worth taking, where the price was seen, and a fractional
+Kelly stake (default quarter Kelly, capped at 2% of bankroll). At most one over/under and
+one handicap bet per match. A **watch list** shows bets the model already likes whose best
+price is up to 3% short of the minimum: take them only if you find the minimum odds.
+The slip is saved to `data/bet_slip.csv`.
 
 ## Roadmap
 

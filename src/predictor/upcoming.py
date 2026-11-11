@@ -98,7 +98,7 @@ def price(fx: pd.DataFrame, today: date) -> pd.DataFrame:
     for lg in out["league"].unique():
         both = pd.concat([hist[hist["league"] == lg], fx[fx["league"] == lg]], ignore_index=True)
         feats.append(match_features(both))
-    out = out.merge(pd.concat(feats), on="match_id", how="left")
+    out = out.merge(pd.concat(feats), on="match_id", how="left").copy()
     out["ou_mkt_pre"] = devig(out[["avg_over", "avg_under"]].to_numpy(float))[:, 0]
     out["ah_mkt_pre"] = devig(out[["avg_ahh", "avg_aha"]].to_numpy(float))[:, 0]
     out["ah_model_pre"] = out["ah_pre_win"] / (out["ah_pre_win"] + out["ah_pre_loss"])
@@ -159,3 +159,146 @@ def run(today: date | None = None, download: bool = True) -> pd.DataFrame:
 
 
 __all__ = ["load_fixtures", "logit", "price", "run", "table"]
+
+
+# --------------------------------------------------------------------------- bet slip
+# Rule chosen from the 2019/20+ backtest (scratch comparison of model-only, market-only
+# and combined rules): bet only when the best price beats BOTH the blend's fair odds and
+# the margin-free market-average odds by 2%. That gave +8.4% ROI and +4.9% CLV over 1,213
+# bets, versus +2.4% for the model alone and +5.3% for the market rule alone, but the
+# last two seasons were negative on small samples.
+SLIP_RULE = {"model_edge": 0.02, "market_edge": 0.02}
+
+_SIDES = [
+    # side, blend prob, market prob, best price col, named-bookmaker cols
+    (
+        "over",
+        lambda r: r["p_over_blend"],
+        lambda r: r["ou_mkt_pre"],
+        "max_over",
+        {"Bet365": "b365_over", "Betfair Exchange": "bfe_over"},
+    ),
+    (
+        "under",
+        lambda r: 1 - r["p_over_blend"],
+        lambda r: 1 - r["ou_mkt_pre"],
+        "max_under",
+        {"Bet365": "b365_under", "Betfair Exchange": "bfe_under"},
+    ),
+    (
+        "ah_home",
+        lambda r: r["p_ah_home_blend"],
+        lambda r: r["ah_mkt_pre"],
+        "max_ahh",
+        {"Bet365": "b365_ahh", "Betfair Exchange": "bfe_ahh"},
+    ),
+    (
+        "ah_away",
+        lambda r: 1 - r["p_ah_home_blend"],
+        lambda r: 1 - r["ah_mkt_pre"],
+        "max_aha",
+        {"Bet365": "b365_aha", "Betfair Exchange": "bfe_aha"},
+    ),
+]
+
+
+def _label(side: str, r) -> str:
+    if side == "over":
+        return "Over 2.5 goals"
+    if side == "under":
+        return "Under 2.5 goals"
+    line = float(r["ah_line"])
+    if side == "ah_home":
+        return f"{r['home']} {line:+.2f} (Asian handicap)"
+    return f"{r['away']} {-line:+.2f} (Asian handicap)"
+
+
+def kelly_stake(p: float, odds: float, bankroll: float, fraction: float, cap: float) -> float:
+    """Fractional Kelly stake, capped at `cap` of the bankroll; 0 if there is no edge."""
+    if odds <= 1 or not np.isfinite(p):
+        return 0.0
+    f = (p * odds - 1) / (odds - 1)
+    return round(max(0.0, min(f * fraction, cap)) * bankroll, 2)
+
+
+def bet_slip(
+    priced: pd.DataFrame,
+    bankroll: float = 1000.0,
+    kelly_fraction: float = 0.25,
+    cap: float = 0.02,
+    model_edge: float = SLIP_RULE["model_edge"],
+    market_edge: float = SLIP_RULE["market_edge"],
+    watch_within: float = 0.03,
+) -> pd.DataFrame:
+    """Concrete bets: what to back, the minimum odds worth taking, where the price was
+    seen, and the stake. At most one bet per market (O/U, Asian handicap) per match.
+
+    `status` is "Bet" when the best price clears both edges, or "Watch" when it is within
+    `watch_within` of the minimum odds and the model already sees value: take it only if
+    you can find a bookmaker offering the minimum odds."""
+    rows = []
+    for _, r in priced.iterrows():
+        for market in (_SIDES[:2], _SIDES[2:]):
+            best = None
+            for side, pm, pk, best_col, named in market:
+                p_model, p_mkt, price = pm(r), pk(r), r.get(best_col)
+                if any(pd.isna(x) for x in (p_model, p_mkt, price)):
+                    continue
+                if side.startswith("ah") and pd.isna(r["ah_line"]):
+                    continue
+                # lowest odds at which both edges clear their thresholds
+                min_odds = max((1 + model_edge) / p_model, (1 + market_edge) / p_mkt)
+                gap = price / min_odds
+                ok = gap >= 1
+                # a "Watch" needs the model to like the bet already; only the market
+                # confirmation (a price out of line with the average) is missing
+                watch = gap >= 1 - watch_within and p_model * price - 1 >= model_edge
+                if not (ok or watch) or (best is not None and gap <= best["_gap"]):
+                    continue
+                seen = [
+                    f"{n} {r[c]:.2f}"
+                    for n, c in named.items()
+                    if c in r and not pd.isna(r[c]) and r[c] >= min_odds
+                ]
+                best = {
+                    "_gap": gap,
+                    "status": "Bet" if ok else "Watch",
+                    "match_id": r["match_id"],
+                    "date": r["date"],
+                    "kickoff": r.get("kickoff"),
+                    "league": r["league"],
+                    "match": f"{r['home']} v {r['away']}",
+                    "bet": _label(side, r),
+                    "min_odds": round(min_odds + 0.005, 2),  # round up: never below the rule
+                    "best_price": round(float(price), 2),
+                    "where": ", ".join(seen)
+                    if seen
+                    else ("best price across bookmakers" if ok else ""),
+                    "model_prob": round(float(p_model), 3),
+                    "market_prob": round(float(p_mkt), 3),
+                    "model_ev": round(float(p_model * price - 1), 3),
+                    "stake": kelly_stake(p_model, float(price), bankroll, kelly_fraction, cap)
+                    if ok
+                    else 0.0,
+                }
+            if best is not None:
+                best.pop("_gap")
+                rows.append(best)
+    cols = [
+        "status",
+        "match_id",
+        "date",
+        "kickoff",
+        "league",
+        "match",
+        "bet",
+        "min_odds",
+        "best_price",
+        "where",
+        "model_prob",
+        "market_prob",
+        "model_ev",
+        "stake",
+    ]
+    out = pd.DataFrame(rows, columns=cols)
+    return out.sort_values(["status", "date", "kickoff", "league"]).reset_index(drop=True)

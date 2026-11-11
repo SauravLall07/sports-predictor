@@ -56,6 +56,7 @@ def track_record() -> dict:
         "Model @ Pinnacle price": bets(t, "pin", VALUE_EV),
         "Model @ best price": bets(t, "max", VALUE_EV),
         "No model: best price beats average": bets(ctrl, "max", VALUE_EV),
+        "Bet slip rule (model + market edge)": bets(t, "max", VALUE_EV, VALUE_EV),
     }
     dates = t.set_index("match_id")["date"]
     for b in strategies.values():
@@ -68,6 +69,25 @@ def _pct(x):
     return "" if pd.isna(x) else f"{x:+.1%}"
 
 
+def _fixtures() -> pd.DataFrame:
+    """Priced upcoming fixtures, or a replay of the latest published list."""
+    download = st.sidebar.toggle("Download latest fixtures", value=True)
+    df = priced_fixtures(date.today(), download)
+    if df.empty:
+        days = fixture_dates(download=False if (RAW_DIR / "fixtures.csv").exists() else download)
+        if not days:
+            st.info("No fixtures published yet. Check back on Friday.")
+            return df
+        replay = days[0]
+        st.info(
+            f"No upcoming fixtures are published yet (football-data posts the weekend's "
+            f"games around Friday). Showing a **replay of the fixtures from {replay:%d %b}**, "
+            "priced with data available before that day."
+        )
+        df = priced_fixtures(replay, download=False)
+    return df
+
+
 def upcoming_page() -> None:
     from predictor.upcoming import table
 
@@ -77,22 +97,9 @@ def upcoming_page() -> None:
         "Friday). Probabilities come from the market-anchored blend; *fair* odds are what the "
         "model thinks each bet is worth, *best* is the highest bookmaker price."
     )
-    download = st.sidebar.toggle("Download latest fixtures", value=True)
-    today = date.today()
-    df = priced_fixtures(today, download)
-    replay = None
+    df = _fixtures()
     if df.empty:
-        days = fixture_dates(download=False if (RAW_DIR / "fixtures.csv").exists() else download)
-        if not days:
-            st.info("No fixtures published yet. Check back on Friday.")
-            return
-        replay = days[0]
-        st.info(
-            f"No upcoming fixtures are published yet (football-data posts the weekend's "
-            f"games around Friday). Showing a **replay of the fixtures from {replay:%d %b}**, "
-            "priced with data available before that day."
-        )
-        df = priced_fixtures(replay, download=False)
+        return
     t = table(df, VALUE_EV)
 
     leagues = sorted(t["league"].unique(), key=list(LEAGUES).index)
@@ -198,6 +205,98 @@ so big disagreements are rare by design.
     )
 
 
+def bet_slip_page() -> None:
+    from predictor.upcoming import bet_slip
+
+    st.title("Bet slip")
+    st.caption(
+        "Exactly what to back this round. A bet qualifies when the price is at least 2% above "
+        "what the model thinks is fair **and** at least 2% above the market's average fair "
+        "price (margin removed). That combined rule did best in the backtest. At most one "
+        "over/under and one handicap bet per match. Stakes are fractional Kelly, capped."
+    )
+    c1, c2, c3 = st.columns(3)
+    bankroll = c1.number_input("Bankroll", min_value=10.0, value=1000.0, step=100.0)
+    kelly = c2.select_slider(
+        "Kelly fraction", [0.1, 0.25, 0.5], value=0.25, help="Share of full Kelly to stake"
+    )
+    cap = c3.select_slider(
+        "Max stake per bet", [0.01, 0.02, 0.03, 0.05], value=0.02, format_func="{:.0%}".format
+    )
+    df = _fixtures()
+    if df.empty:
+        return
+    slip = bet_slip(df, bankroll, kelly, cap)
+    place = slip[slip["status"] == "Bet"]
+    watch = slip[slip["status"] == "Watch"]
+
+    m1, m2, m3 = st.columns(3)
+    m1.metric("Bets to place", len(place))
+    m2.metric("Total stake", f"{place['stake'].sum():,.2f}")
+    m3.metric("Watch list", len(watch), help="Model sees value, price slightly too short")
+
+    cfg = {
+        "min_odds": st.column_config.NumberColumn("Min odds", format="%.2f"),
+        "best_price": st.column_config.NumberColumn("Best price seen", format="%.2f"),
+        "model_prob": st.column_config.NumberColumn("Model %", format="percent"),
+        "market_prob": st.column_config.NumberColumn("Market %", format="percent"),
+        "model_ev": st.column_config.NumberColumn("Model EV", format="percent"),
+        "stake": st.column_config.NumberColumn("Stake", format="%.2f"),
+        "where": "Where",
+    }
+    st.subheader("Bets to place")
+    if place.empty:
+        st.success(
+            "No bet clears both edges this round. That is normal: in the backtest the rule "
+            "found about 3 bets a week across all 22 leagues, and fewer lately."
+        )
+    else:
+        st.dataframe(
+            place.drop(columns=["status", "match_id"]),
+            hide_index=True,
+            width="stretch",
+            column_config=cfg,
+        )
+    st.subheader("Watch list")
+    st.caption(
+        "The model already likes these, but no bookmaker in the data beats the market by "
+        "enough yet. Back them only if you find a price at or above **Min odds**, staking "
+        "as you would for a bet above."
+    )
+    if watch.empty:
+        st.write("Nothing close this round.")
+    else:
+        st.dataframe(
+            watch.drop(columns=["status", "match_id", "where", "stake"]),
+            hide_index=True,
+            width="stretch",
+            column_config=cfg,
+        )
+
+    tr = track_record()
+    if tr:
+        b = tr["bets"]["Bet slip rule (model + market edge)"]
+        st.subheader("How this rule did in the backtest")
+        by = b.groupby("season").agg(
+            Bets=("profit", "size"), ROI=("profit", "mean"), CLV=("clv", "mean")
+        )
+        by.index = [f"{s}/{str(s + 1)[2:]}" for s in by.index]
+        st.dataframe(
+            by.style.format({"ROI": "{:+.1%}", "CLV": "{:+.1%}"}),
+            width="stretch",
+        )
+        st.caption(
+            f"All seasons: {len(b):,} bets, ROI {b['profit'].mean():+.1%}, closing line value "
+            f"{b['clv'].mean():+.1%}, flat 1-unit stakes at the best price."
+        )
+    st.warning(
+        "Read before betting: profit came mostly from 2019 to 2024 and the last two seasons "
+        "were negative on small samples. Best prices are often at one bookmaker and move "
+        "quickly, and bookmakers limit accounts that keep beating them. Only stake what you "
+        "can afford to lose."
+    )
+
+
 def track_record_page() -> None:
     st.title("Track record")
     st.caption(
@@ -261,6 +360,11 @@ def track_record_page() -> None:
     )
 
 
-page = st.sidebar.radio("Page", ["Upcoming matches", "Track record"])
+PAGES = {
+    "Upcoming matches": upcoming_page,
+    "Bet slip": bet_slip_page,
+    "Track record": track_record_page,
+}
+page = st.sidebar.radio("Page", list(PAGES))
 st.sidebar.caption(f"Data: football-data.co.uk · {len(LEAGUES)} leagues")
-(upcoming_page if page == "Upcoming matches" else track_record_page)()
+PAGES[page]()

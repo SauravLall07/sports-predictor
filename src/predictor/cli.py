@@ -46,6 +46,11 @@ def main(argv: list[str] | None = None) -> None:
     sub.add_parser("dashboard", help="open the Streamlit dashboard in your browser")
     up = sub.add_parser("upcoming", help="price upcoming fixtures, writes data/upcoming.csv")
     up.add_argument("--date", help="treat this date (YYYY-MM-DD) as today")
+    bs = sub.add_parser("bets", help="bet slip: exact bets, minimum odds and stakes")
+    bs.add_argument("--bankroll", type=float, default=1000.0)
+    bs.add_argument("--kelly", type=float, default=0.25, help="Kelly fraction (default 0.25)")
+    bs.add_argument("--cap", type=float, default=0.02, help="max stake share (default 0.02)")
+    bs.add_argument("--date", help="treat this date (YYYY-MM-DD) as today")
 
     args = parser.parse_args(argv)
     if args.cmd in ("download", "update"):
@@ -85,6 +90,35 @@ def main(argv: list[str] | None = None) -> None:
             with pd.option_context("display.width", 250, "display.max_columns", 30):
                 print(t.to_string(index=False))
             print(f"\n{(t['value_bet'] != '').sum()} value bets flagged (EV > 2% at best price)")
+    if args.cmd == "bets":
+        from datetime import date as _date
+
+        import pandas as pd
+
+        from predictor.config import DATA_DIR
+        from predictor.upcoming import bet_slip, load_fixtures, price
+
+        today = _date.fromisoformat(args.date) if args.date else _date.today()
+        fx = load_fixtures(today)
+        if fx.empty:
+            print("No upcoming fixtures published yet (football-data updates Tue and Fri).")
+            return
+        slip = bet_slip(price(fx, today), args.bankroll, args.kelly, args.cap)
+        slip.to_csv(DATA_DIR / "bet_slip.csv", index=False)
+        show = slip.drop(columns=["match_id", "market_prob"])
+        with pd.option_context("display.width", 250, "display.max_columns", 30):
+            for status, title in (("Bet", "BETS TO PLACE"), ("Watch", "WATCH LIST")):
+                part = show[show["status"] == status].drop(columns="status")
+                if status == "Watch":
+                    part = part.drop(columns=["where", "stake"])
+                print(f"\n{title} ({len(part)})")
+                print(part.to_string(index=False) if len(part) else "  none this round")
+        n_bet = int((slip["status"] == "Bet").sum())
+        print(
+            f"\n{n_bet} bets, total stake {slip['stake'].sum():.2f} of {args.bankroll:.2f}. "
+            "Only place a bet at or above its min_odds. Watch-list bets need a bookmaker "
+            f"offering at least min_odds. Saved to {DATA_DIR / 'bet_slip.csv'}"
+        )
     if args.cmd == "blend":
         from predictor.backtest.blend import report
         from predictor.config import ROOT

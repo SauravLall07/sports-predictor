@@ -166,8 +166,13 @@ def compare(df: pd.DataFrame, p_col: str, pre_col: str, close_col: str, y_col: s
     }
 
 
-def bets(df: pd.DataFrame, book: str, threshold: float) -> pd.DataFrame:
-    """Flat bets at `book` pre-closing prices where blended EV > threshold (odds <= 5)."""
+def bets(
+    df: pd.DataFrame, book: str, threshold: float, market_edge: float | None = None
+) -> pd.DataFrame:
+    """Flat bets at `book` pre-closing prices where blended EV > threshold (odds <= 5).
+
+    With `market_edge`, the price must also beat the de-vigged pre-closing market average
+    by that much (the bet-slip rule)."""
     hg, ag = df["home_goals"].to_numpy(), df["away_goals"].to_numpy()
     rows = []
 
@@ -178,25 +183,36 @@ def bets(df: pd.DataFrame, book: str, threshold: float) -> pd.DataFrame:
         b["profit"], b["clv"] = profit[sel], odds[sel] * close[sel] - 1
         rows.append(b)
 
+    def market_ok(q_mkt, odds):
+        if market_edge is None:
+            return np.ones(len(odds), bool)
+        with np.errstate(invalid="ignore"):
+            return np.nan_to_num(q_mkt * odds - 1, nan=-1.0) > market_edge
+
     p = df["p_blend_ou"].to_numpy()
     close = df["mkt_over"].to_numpy()
-    for side, q, c in (("over", p, close), ("under", 1 - p, 1 - close)):
+    m = df["ou_mkt_pre"].to_numpy(float)
+    for side, q, c, qm in (("over", p, close, m), ("under", 1 - p, 1 - close, 1 - m)):
         odds = df[f"{book}_{side}"].to_numpy(float)
         ev = q * odds - 1
         prof = settle_over(hg, ag, np.nan_to_num(odds, nan=1.0), over=side == "over")
-        add(~np.isnan(ev) & (ev > threshold), side, odds, ev, prof, c)
+        add(~np.isnan(ev) & (ev > threshold) & market_ok(qm, odds), side, odds, ev, prof, c)
 
     q = df["p_blend_ah"].to_numpy()
     line = df["ah_line"].to_numpy(float)
     same = line == df["ah_c_line"].to_numpy(float)
     close = np.where(same, df["mkt_ah"].to_numpy(), np.nan)
-    for side, qq, c, col in (("ah_home", q, close, "ahh"), ("ah_away", 1 - q, 1 - close, "aha")):
+    m = df["ah_mkt_pre"].to_numpy(float)
+    for side, qq, c, col, qm in (
+        ("ah_home", q, close, "ahh", m),
+        ("ah_away", 1 - q, 1 - close, "aha", 1 - m),
+    ):
         odds = df[f"{book}_{col}"].to_numpy(float)
         ev = qq * odds - 1  # fair-odds basis; pushes scale EV but not its sign
         ok = ~np.isnan(ev) & ~np.isnan(line)
         prof = np.full(len(df), np.nan)
         prof[ok] = settle_ah(hg[ok], ag[ok], line[ok], odds[ok], home=side == "ah_home")
-        add(ok & (ev > threshold), side, odds, ev, prof, c)
+        add(ok & (ev > threshold) & market_ok(qm, odds), side, odds, ev, prof, c)
     return pd.concat(rows, ignore_index=True)
 
 
